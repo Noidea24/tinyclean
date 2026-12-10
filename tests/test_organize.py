@@ -1002,3 +1002,66 @@ def test_a_title_with_an_ampersand_in_plex_is_one_title(tc, lib):
     assert str(f) not in skipped and str(g) not in skipped, skipped
     new = {it["old"]: it["new"] for it in p["items"]}
     assert "S02E04 - Fry & the Slurm Factory" in new[str(f)]
+
+
+def test_a_censored_plex_title_keeps_the_files_own_title(tc, lib):
+    """Workaholics: Plex has 'Piss & S**t'; stripping the asterisks made 'Piss & St'."""
+    d = lib["shows"] / "breaking bad" / "S2"
+    g = touch(d / "s02e05 - Piss & Shit-noidea.mkv")
+    lib["plex"].episodes.append(episode("10", 2, 5, "Piss & S**t", str(g)))
+    h = touch(d / "s02e06-noidea.mkv")
+    lib["plex"].episodes.append(episode("10", 2, 6, "What the F**k", str(h)))
+    p = plan(tc, lib, "rename")
+    new = {it["old"]: Path(it["new"]).name for it in p["items"]}
+    assert new[str(g)] == "Breaking Bad (2008) - S02E05 - Piss & Shit-noidea.mkv"
+    assert "censored" in dict(p["skipped"])[str(h)]
+
+
+def test_a_plex_title_starting_with_the_show_name_loses_it(tc, lib):
+    """Ed, Edd n Eddy: Plex's title was 'Ed, Edd n' Eddy - Interview with the creator'."""
+    lib["plex"].shows.append(show("20", "Ed, Edd n Eddy", 1999, guids=("tvdb://77466",)))
+    f = touch(lib["shows"] / "eden" / "Season 00" / "s00e10 - Interview with the Creator-noidea.mkv")
+    lib["plex"].episodes.append(episode("20", 0, 10, "Ed, Edd n' Eddy - Interview with the creator", str(f)))
+    new = {it["old"]: Path(it["new"]).name for it in plan(tc, lib, "rename")["items"]}
+    assert new[str(f)] == "Ed, Edd n Eddy (1999) - S00E10 - Interview with the creator-noidea.mkv"
+    assert tc.without_show_prefix("Sonic - The Movie", "Breaking Bad") == "Sonic - The Movie"
+
+
+def test_split_episode_parts_keep_their_markers_and_are_not_duplicates(tc, lib):
+    """Danny Phantom 'Reign Storm - pt1' and '- pt2': one episode in two files, which Plex plays as one."""
+    d = lib["shows"] / "breaking bad" / "S2"
+    a = touch(d / "Breaking Bad (2008) - S02E04 - Reign Storm - pt1-noidea.mkv")
+    b = touch(d / "Breaking Bad (2008) - S02E04 - Reign Storm - pt2-noidea.mkv")
+    for x in (a, b):
+        lib["plex"].episodes.append(episode("10", 2, 4, "Reign Storm", str(x)))
+    p = plan(tc, lib, "restructure")
+    new = {it["old"]: Path(it["new"]).name for it in p["items"]}
+    assert new[str(a)].endswith("Reign Storm - pt1-noidea.mkv")
+    assert new[str(b)].endswith("Reign Storm - pt2-noidea.mkv")
+    assert tc.stacked_parts([a.name, b.name])
+    assert not tc.stacked_parts(["Movie (2004)-noidea.mkv", "Movie (2004) WEBRip-1080p.mp4"])
+    assert tc.stack_part("Show - S01E05 - The Finale Part 1.mkv") is None
+    assert tc.title_from_name(a.name) == "Reign Storm"
+
+
+def test_a_movie_split_over_two_files_is_one_movie(tc, lib):
+    a = touch(lib["movies"] / "Heat2" / "heat cd1.mkv")
+    b = touch(lib["movies"] / "Heat2" / "heat cd2.mkv")
+    lib["plex"].movies.append({"title": "Heat", "year": 1995, "Guid": [{"id": "tmdb://949"}],
+                               "Media": [{"videoResolution": "1080", "Part": [{"file": str(a)}, {"file": str(b)}]}]})
+    p = plan(tc, lib, "restructure")
+    new = sorted(Path(it["new"]).name for it in p["items"] if it["old"] in (str(a), str(b)))
+    assert new == ["Heat (1995) - cd1.mkv", "Heat (1995) - cd2.mkv"]
+
+
+def test_an_inside_title_that_is_only_the_show_name_does_not_block(tc, lib, monkeypatch):
+    """Ghost Stories S01E19: the title stored in the file was just 'Ghost Stories'."""
+    f1 = touch(lib["shows"] / "breaking bad" / "S1" / "s01e07 - That Sinking Feeling-noidea.mkv")
+    f2 = touch(lib["shows"] / "breaking bad" / "S2" / "s02e03 - Dirty Money-noidea.mkv")
+    lib["plex"].episodes.append(episode("10", 1, 7, "Dirty Money", str(f1)))
+    lib["plex"].episodes.append(episode("10", 2, 3, "That Sinking Feeling", str(f2)))
+    monkeypatch.setattr(tc, "builtin_title", lambda b, p: "Breaking Bad")
+    entries, skipped = tc.read_library(lib["plex"], lambda p: p)
+    p = tc.make_plan(entries, skipped, "rename", dict(tc.TEMPLATES), (), ffprobe_bin="ffprobe")
+    new = {it["old"]: Path(it["new"]).name for it in p["items"]}
+    assert new[str(f1)] == "Breaking Bad (2008) - S02E03 - That Sinking Feeling-noidea.mkv"

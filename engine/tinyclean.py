@@ -62,7 +62,7 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- defaults --
 
-VERSION = "8.6.6"
+VERSION = "8.6.7"
 SUFFIX = "-noidea"                  # added to every finished file's name
 OLD_SUFFIXES = ("-Clean",)          # names used by earlier versions; still count as done
 ALL_SUFFIXES = (SUFFIX,) + OLD_SUFFIXES
@@ -1755,7 +1755,9 @@ def read_library(plex, mapped, ignore=(), info=None):
                     f = Path(mapped(part["file"]))
                     info[str(f)] = {"title": meta.get("title"), "year": meta.get("year"),
                                     "key": meta.get("ratingKey"), "section": key, "kind": "movie"}
-                    if len(parts) > 1:
+                    split = (len({id(m) for m, _ in parts}) == 1
+                             and stacked_parts(Path(p_["file"]).name for _, p_ in parts))
+                    if len(parts) > 1 and not split:
                         skipped.append((f, "several files or versions for one movie in Plex"))
                         continue
                     if not ids:
@@ -1913,6 +1915,9 @@ def target_for(entry, mode, templates, new_root_suffix="-new"):
     f, v = entry["file"], entry["values"]
     kind = entry["kind"]
     tail = (SUFFIX if done_suffix(f.stem) else "") + f.suffix
+    part = stack_part(f.name)
+    if part:
+        tail = f" - {part}" + tail    # one video split over files: Plex needs the marker to play them as one
     template = templates["movie_file" if kind == "movie" else "episode_file"]
     stem = render(template, v)
     words = str(v.get("episode_title") or "").split()
@@ -1972,6 +1977,48 @@ PLACEHOLDER_TITLE = re.compile(r"(?i)^\s*(episode|ep\.?|chapter|part)\s*#?\d+\s*
 CODE_IN_NAME = re.compile(r"(?i)(?<![a-z0-9])s\d{1,4}[ ._-]*e\d{1,4}(?:-?e?\d{1,4})?|(?<!\d)\d{1,2}x\d{2,3}(?!\d)")
 
 
+# Plex's markers for one video split over several files ("- pt1", "- cd2", "- disc1", "- part2"):
+# Plex plays them as one, so they keep the marker. "part" only without a space ("part1"), so a title
+# like "The Finale Part 1" is not taken for one.
+STACK_RE = re.compile(r"(?i)[ ._-]+((?:cd|dvd|pt|disk|disc)[ ._-]?\d{1,2}|part[._-]?\d{1,2})$")
+CENSORED = re.compile(r"[A-Za-z]\*+")      # Plex's bleeped titles: "Piss & S**t"
+
+
+def stack_part(name):
+    """The split-file marker a video's name ends in ("pt1", "cd2"), or None."""
+    stem = strip_suffix(name) if name.lower().endswith(".mkv") else Path(name).stem
+    m = STACK_RE.search(stem)
+    return m.group(1) if m else None
+
+
+def stack_base(name):
+    """A split file's name without its marker: what the parts of one video share."""
+    stem = strip_suffix(name) if name.lower().endswith(".mkv") else Path(name).stem
+    return STACK_RE.sub("", stem).lower()
+
+
+def stacked_parts(names):
+    """True when the files are the parts of one split video: each has its own marker, the rest is the same."""
+    names = list(names)
+    marks = [stack_part(n) for n in names]
+    return (len(names) > 1 and all(marks) and len({m.lower().replace(" ", "") for m in marks}) == len(names)
+            and len({stack_base(n) for n in names}) == 1)
+
+
+def bare_show(name):
+    """A show's name without a year at the end, normalized: 'Ghost Stories (2000)' -> 'ghost stories'."""
+    return norm_title(re.sub(r"\s*\((?:19|20)\d\d\)\s*$", "", str(name or "")))
+
+
+def without_show_prefix(title, show):
+    """Plex sometimes starts an episode title with the show's name: 'Ed, Edd n' Eddy - Interview with the
+    creator' -> 'Interview with the creator'. Other titles come back as they are."""
+    m = re.match(r"^(.+?)(?:\s+-\s+|:\s+)(.+)$", str(title or ""))
+    if m and bare_show(show) and norm_title(m.group(1)) == bare_show(show) and re.search(r"[A-Za-z]{2}", m.group(2)):
+        return m.group(2).strip()
+    return title
+
+
 def is_placeholder_title(title):
     """Plex's stand-in when it has no real title: 'Episode 5'."""
     return not title or bool(PLACEHOLDER_TITLE.match(str(title)))
@@ -1989,6 +2036,7 @@ def title_from_name(name):
     """The title written after the episode code in a file name, or None:
     's2014e05 - Too Many Cooks-noidea.mkv' -> 'Too Many Cooks'."""
     stem = strip_suffix(name) if name.lower().endswith(".mkv") else Path(name).stem
+    stem = STACK_RE.sub("", stem)
     m = CODE_IN_NAME.search(stem)
     if not m:
         return None
@@ -2211,6 +2259,8 @@ def make_plan(entries, skipped, mode, templates, scope, folders=0, new_root_suff
                 if mine and (pair or not titles_agree(mine, plex_title)):
                     hit = None if pair else title_hit(index, e, mine)
                     inside = builtin_title(ffprobe_bin, f) if (hit or pair) else None
+                    if inside and bare_show(inside) == bare_show(v.get("show")):
+                        inside = None       # the title inside is only the show's name: it says nothing
                     if (hit or pair) and inside and not labels_agree(mine, inside):
                         skips.append((str(f), f"labels disagree: the file name says \u201c{mine}\u201d but the title "
                                               f"inside the file says \u201c{inside}\u201d, so it is not renumbered: "
@@ -2237,6 +2287,19 @@ def make_plan(entries, skipped, mode, templates, scope, folders=0, new_root_suff
                                               "check the show's episode order in Plex (Edit, Advanced, Episode "
                                               "ordering) or the file names"))
                         continue
+        if e["kind"] == "episode" and e["values"].get("episode_title"):
+            v = e["values"]
+            t = without_show_prefix(v["episode_title"], v.get("show"))
+            if CENSORED.search(t):
+                own = title_from_name(f.name)
+                if own and not CENSORED.search(own) and titles_agree(own, t):
+                    t = own         # the file's own title, not Plex's bleeped one ("Piss & S**t")
+                else:
+                    skips.append((str(f), f"Plex's title is censored (\u201c{t}\u201d) and the file name has no "
+                                          "clean title to use instead: rename it by hand"))
+                    continue
+            if t != v["episode_title"]:
+                e = {**e, "values": {**v, "episode_title": t}}
         new = target_for(e, mode, templates, new_root_suffix)
         if new == f:
             unchanged += 1
@@ -2959,8 +3022,8 @@ def audit(args, state_dir, ffprobe_bin=None):
     duplicates = []
     for key, files in groups.items():
         files = sorted(set(files))
-        if len(files) < 2:
-            continue
+        if len(files) < 2 or stacked_parts(Path(x).name for x in files):
+            continue        # "- pt1" and "- pt2" are halves of one video, not two copies
         i = info.get(files[0], {})
         duplicates.append({"kind": key[0], "title": i.get("title"), "year": i.get("year"),
                            "episode": i.get("episode") if key[0] == "episode" else None,
