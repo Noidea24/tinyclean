@@ -62,7 +62,7 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- defaults --
 
-VERSION = "8.6.7"
+VERSION = "8.6.8"
 SUFFIX = "-noidea"                  # added to every finished file's name
 OLD_SUFFIXES = ("-Clean",)          # names used by earlier versions; still count as done
 ALL_SUFFIXES = (SUFFIX,) + OLD_SUFFIXES
@@ -2010,6 +2010,12 @@ def bare_show(name):
     return norm_title(re.sub(r"\s*\((?:19|20)\d\d\)\s*$", "", str(name or "")))
 
 
+def agrees_with_plex(mine, plex_title, show):
+    """The file's title agrees with Plex's, also when Plex starts its title with the show's name
+    ('Star Wars' and 'Robot Chicken: Star Wars')."""
+    return titles_agree(mine, plex_title) or titles_agree(mine, without_show_prefix(plex_title, show))
+
+
 def without_show_prefix(title, show):
     """Plex sometimes starts an episode title with the show's name: 'Ed, Edd n' Eddy - Interview with the
     creator' -> 'Interview with the creator'. Other titles come back as they are."""
@@ -2256,7 +2262,7 @@ def make_plan(entries, skipped, mode, templates, scope, folders=0, new_root_suff
                                           f"of them at {code} (\u201c{plex_title}\u201d), and naming it after one "
                                           "would hide the other: check the episode order or the file name"))
                     continue
-                if mine and (pair or not titles_agree(mine, plex_title)):
+                if mine and (pair or not agrees_with_plex(mine, plex_title, v.get("show"))):
                     hit = None if pair else title_hit(index, e, mine)
                     inside = builtin_title(ffprobe_bin, f) if (hit or pair) else None
                     if inside and bare_show(inside) == bare_show(v.get("show")):
@@ -3054,7 +3060,7 @@ def audit(args, state_dir, ffprobe_bin=None):
         if e["kind"] != "episode" or e.get("multi") or not in_scope(str(f)) or multi_episode_range(f.name):
             continue
         mine, theirs = title_from_name(f.name), v.get("episode_title")
-        if not mine or is_placeholder_title(theirs) or titles_agree(mine, theirs):
+        if not mine or is_placeholder_title(theirs) or agrees_with_plex(mine, theirs, v.get("show")):
             continue
         if title_hit(index, e, mine) or two_part_hit(index, e, mine):
             continue                    # the organizer renumbers this one by itself

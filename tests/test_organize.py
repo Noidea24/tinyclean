@@ -1065,3 +1065,14 @@ def test_an_inside_title_that_is_only_the_show_name_does_not_block(tc, lib, monk
     p = tc.make_plan(entries, skipped, "rename", dict(tc.TEMPLATES), (), ffprobe_bin="ffprobe")
     new = {it["old"]: Path(it["new"]).name for it in p["items"]}
     assert new[str(f1)] == "Breaking Bad (2008) - S02E03 - That Sinking Feeling-noidea.mkv"
+
+
+def test_a_title_without_the_show_name_agrees_with_plex(tc, lib):
+    """Robot Chicken S00E04: the file says 'Star Wars', Plex says 'Robot Chicken: Star Wars'."""
+    assert tc.agrees_with_plex("Star Wars", "Robot Chicken: Star Wars", "Robot Chicken")
+    assert not tc.agrees_with_plex("Star Wars", "Robot Chicken: Star Trek", "Robot Chicken")
+    lib["plex"].shows.append(show("30", "Robot Chicken", 2005, guids=("tvdb://75734",)))
+    f = touch(lib["shows"] / "rc" / "Season 00" / "Robot Chicken (2005) - S00E04 - Star Wars-noidea.mkv")
+    lib["plex"].episodes.append(episode("30", 0, 4, "Robot Chicken: Star Wars", str(f)))
+    p = plan(tc, lib, "restructure")
+    assert str(f) not in dict(p["skipped"])
