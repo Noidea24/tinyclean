@@ -1214,7 +1214,8 @@ def replace_originals(roots, cfg, yes, check_only=False):
             except (ValueError, IndexError):
                 top = base
             by_show.setdefault((str(top), k), []).append(f)
-    dupes = {k: v for k, v in by_show.items() if len(v) > 1}
+    # "- pt1" and "- pt2" are halves of one split video that Plex plays as one, not two copies
+    dupes = {k: v for k, v in by_show.items() if len(v) > 1 and not stacked_parts(x.name for x in v)}
 
     def print_dupes():
         if not dupes:

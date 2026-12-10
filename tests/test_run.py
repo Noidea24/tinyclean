@@ -253,3 +253,15 @@ def test_files_that_failed_before_are_named_when_skipped(tc, tmp_path, home):
     run_cli(lib, *CONVERT, home=home)
     out = run_cli(lib, *CONVERT, home=home).stdout
     assert "failed in an earlier run and are skipped" in out and "Broken (2001).mp4" in out, out
+
+
+def test_check_does_not_call_split_parts_duplicates(tmp_path, home):
+    """Danny Phantom 'Reign Storm - pt1' and '- pt2' are one episode in two files, not two copies."""
+    d = tmp_path / "Episodes" / "Danny Phantom (2003)" / "Season 02"
+    d.mkdir(parents=True)
+    for n in ("pt1", "pt2"):
+        (d / f"Danny Phantom (2003) - S02E04 - Reign Storm - {n}-noidea.mkv").write_bytes(b"x")
+    (d / "Danny Phantom (2003) - S02E08-E09-noidea.mkv").write_bytes(b"x")
+    (d / "Danny Phantom (2003) - S02E08 - The Fright Before Christmas-noidea.mkv").write_bytes(b"x")
+    out = run_cli(tmp_path / "Episodes", "--check", home=home).stdout
+    assert "S02E08" in out and "Reign Storm" not in out
