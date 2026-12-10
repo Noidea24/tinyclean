@@ -3531,6 +3531,11 @@ def main():
 
     claims = {}                       # slot -> claim file to remove when that file is done
 
+    def release_claim(slot):
+        c = claims.pop(slot, None)
+        if c:
+            c.unlink(missing_ok=True)
+
     def process(n, path, size, slot):
         out = []
 
@@ -3721,6 +3726,7 @@ def main():
                     "own at the end of this run\n")
                 if created_clean and not any(v.get("status") == "done" for k, v in state.items()
                                              if Path(k).parent == path.parent):
+                    release_claim(slot)
                     remove_empty_clean(clean)
                 return out
             else:
@@ -3733,6 +3739,7 @@ def main():
             # Remove a Clean folder this file's run created but left with nothing in it.
             if created_clean and result != "done" \
                     and not any(v.get("status") == "done" for k, v in state.items() if Path(k).parent == path.parent):
+                release_claim(slot)
                 remove_empty_clean(clean)
             secs = time.time() - t0
             writer.writerow([time.strftime("%Y-%m-%d %H:%M:%S"), str(path), result, size, new_size,
@@ -3752,9 +3759,7 @@ def main():
         except Exception as exc:  # noqa: BLE001
             lines = [f"[{n}/{len(files)}] {path}", f"  [FAILED] unexpected error: {exc}\n"]
         finally:
-            c = claims.pop(slot, None)
-            if c:
-                c.unlink(missing_ok=True)
+            release_claim(slot)
             with lock:
                 inflight.pop(slot, None)
                 slot_text.pop(slot, None)
