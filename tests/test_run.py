@@ -265,3 +265,57 @@ def test_check_does_not_call_split_parts_duplicates(tmp_path, home):
     (d / "Danny Phantom (2003) - S02E08 - The Fright Before Christmas-noidea.mkv").write_bytes(b"x")
     out = run_cli(tmp_path / "Episodes", "--check", home=home).stdout
     assert "S02E08" in out and "Reign Storm" not in out
+
+
+def test_a_claim_lets_only_one_worker_take_a_file(tc, tmp_path):
+    """Two workers on one folder: the first claim wins, a stale claim from a dead worker is taken over."""
+    film = tmp_path / "Film (2001)" / "Film.mkv"
+    film.parent.mkdir(parents=True)
+    film.write_bytes(b"x")
+    (film.parent / tc.CLEAN_DIR).mkdir()
+    temp = film.parent / tc.CLEAN_DIR / f"{tc.TEMP_PREFIX}Film{tc.SUFFIX}.mkv"
+    assert tc.take_claim(film, temp)
+    assert not tc.take_claim(film, temp)            # the other worker skips it
+    old = time.time() - 2 * tc.CLAIM_STALE_SECONDS
+    os.utime(tc.claim_file(film), (old, old))
+    assert tc.take_claim(film, temp)                # nobody is writing: stale, taken over
+    assert tc.original_for_temp(tc.claim_file(film)) == film
+    assert tc.find_unfinished([tmp_path]) == []      # a claim alone is not an unfinished conversion
+
+
+@needs_ffmpeg
+def test_convert_skips_a_file_another_worker_claimed(movies, home, tc):
+    film = movies / "Film A (2001)" / "Film.A.2001.mkv"
+    (film.parent / tc.CLEAN_DIR).mkdir()
+    tc.claim_file(film).write_text("other-worker 1\n")
+    out = run_cli(movies, *CONVERT, home=home).stdout
+    assert "another worker is converting it" in out
+    assert not tc.has_clean_copy(film)
+    tc.claim_file(film).unlink()
+    out = run_cli(movies, *CONVERT, home=home).stdout
+    assert tc.has_clean_copy(film) and not tc.claim_file(film).exists()   # released when done
+
+
+@needs_ffmpeg
+def test_two_workers_on_one_folder_convert_each_film_once(tmp_path, tc):
+    import sys as _sys
+    from conftest import SCRIPT
+    lib = tmp_path / "Movies"
+    films = [lib / f"Film {c} (200{i})" / f"Film.{c}.mkv" for i, c in enumerate("ABCD")]
+    for f in films:
+        make_video(f, seconds=8, size="640x360")
+    procs = []
+    for w in ("w1", "w2"):
+        h = tmp_path / w
+        h.mkdir()
+        procs.append(subprocess.Popen([_sys.executable, str(SCRIPT), str(lib), *CONVERT],
+                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                      env={"HOME": str(h), "PATH": "/usr/local/bin:/usr/bin:/bin"}))
+    outs = [p.communicate(timeout=600)[0] for p in procs]
+    assert all(p.returncode == 0 for p in procs), outs
+    for f in films:
+        clean = f.parent / tc.CLEAN_DIR
+        made = [x for x in clean.iterdir() if x.suffix == ".mkv"]
+        assert len(made) == 1 and made[0].name.endswith(f"{tc.SUFFIX}.mkv"), (f, list(clean.iterdir()))
+        assert not [x for x in clean.iterdir() if x.name.startswith(tc.TEMP_PREFIX)]
+    assert sum(o.count("[done]") for o in outs) == len(films), outs

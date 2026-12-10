@@ -62,7 +62,7 @@ from pathlib import Path
 
 # ---------------------------------------------------------------- defaults --
 
-VERSION = "8.6.8"
+VERSION = "8.7.0"
 SUFFIX = "-noidea"                  # added to every finished file's name
 OLD_SUFFIXES = ("-Clean",)          # names used by earlier versions; still count as done
 ALL_SUFFIXES = (SUFFIX,) + OLD_SUFFIXES
@@ -871,14 +871,61 @@ def find_unfinished(roots):
             continue
         for dirpath, _, filenames in os.walk(root):
             for name in filenames:
-                if name.startswith(TEMP_PREFIX):
+                if name.startswith(TEMP_PREFIX) and not name.endswith(CLAIM_EXT):
                     found.append(Path(dirpath) / name)
     return found
+
+
+CLAIM_EXT = ".claim"
+CLAIM_STALE_SECONDS = 30 * 60
+
+
+def claim_file(path):
+    """Clean/.tinyclean.<stem>-noidea.claim: says a worker is converting ``path``. Two workers
+    pointed at the same folder use it so only one of them converts each video."""
+    return path.parent / CLEAN_DIR / f"{TEMP_PREFIX}{path.stem}{SUFFIX}{CLAIM_EXT}"
+
+
+def claim_is_stale(claim, temp):
+    """A claim left by a worker that crashed or was switched off: the claim is old and its
+    temp file has not grown for a while (a running encode writes to it all the time)."""
+    now = time.time()
+    try:
+        if now - claim.stat().st_mtime < CLAIM_STALE_SECONDS:
+            return False
+    except OSError:
+        return True
+    try:
+        return now - temp.stat().st_mtime >= CLAIM_STALE_SECONDS
+    except OSError:
+        return True
+
+
+def take_claim(path, temp):
+    """Claim ``path`` for this worker. False when another worker already has it. Creating the file
+    with O_EXCL is atomic on the NAS too, so of two workers trying at once exactly one gets it."""
+    claim = claim_file(path)
+    for _ in range(2):
+        try:
+            fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o664)
+        except FileExistsError:
+            if claim_is_stale(claim, temp):
+                claim.unlink(missing_ok=True)
+                temp.unlink(missing_ok=True)
+                continue
+            return False
+        with os.fdopen(fd, "w") as fh:
+            import socket
+            fh.write(f"{socket.gethostname()} {os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        return True
+    return False
 
 
 def original_for_temp(temp):
     """The original video a Clean/.tinyclean.<stem>-Clean.mkv temp file belongs to."""
     stem = temp.name[len(TEMP_PREFIX):]
+    if stem.endswith(CLAIM_EXT):
+        stem = stem[:-len(CLAIM_EXT)] + ".mkv"
     stem = strip_suffix(stem)
     folder = temp.parent.parent if temp.parent.name == CLEAN_DIR else temp.parent
     for p in folder.iterdir() if folder.is_dir() else []:
@@ -892,7 +939,10 @@ def clean_dir_for(path):
     d = path.parent / CLEAN_DIR
     if d.exists():
         return False
-    d.mkdir()
+    try:
+        d.mkdir()
+    except FileExistsError:
+        return False                    # another worker made it a moment ago
     (d / ".plexignore").write_text("*\n")
     (d / ".ignore").write_text("")
     return True
@@ -1458,7 +1508,7 @@ def scan_status(root):
             paired = {o.name: c for o, c in pairs_in(folder)} if have_clean else {}
             if have_clean:
                 for t in clean.iterdir():
-                    if t.name.startswith(TEMP_PREFIX):
+                    if t.name.startswith(TEMP_PREFIX) and not t.name.endswith(CLAIM_EXT):
                         r["busy"] += 1
                 readme = clean / "README-tinyclean.txt"
                 if readme.is_file():
@@ -3479,6 +3529,8 @@ def main():
             sys.stdout.write("\n".join(lines) + "\n")
             sys.stdout.flush()
 
+    claims = {}                       # slot -> claim file to remove when that file is done
+
     def process(n, path, size, slot):
         out = []
 
@@ -3559,6 +3611,14 @@ def main():
 
         with lock:
             created_clean = clean_dir_for(path)
+        # Another worker may share this folder: skip what it finished or is converting.
+        if has_clean_copy(path):
+            say("  [skip] another worker already converted it\n")
+            return out
+        if not take_claim(path, out_path):
+            say("  [skip] another worker is converting it\n")
+            return out
+        claims[slot] = claim_file(path)
 
         attempts = [plan["video_mode"]]
         if plan["video_mode"] == "encode":
@@ -3692,6 +3752,9 @@ def main():
         except Exception as exc:  # noqa: BLE001
             lines = [f"[{n}/{len(files)}] {path}", f"  [FAILED] unexpected error: {exc}\n"]
         finally:
+            c = claims.pop(slot, None)
+            if c:
+                c.unlink(missing_ok=True)
             with lock:
                 inflight.pop(slot, None)
                 slot_text.pop(slot, None)
